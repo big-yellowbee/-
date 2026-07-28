@@ -1,0 +1,129 @@
+#include <iostream>
+#include <string>
+#include <vector>
+#include <chrono>
+#include <iomanip>
+#include <memory>
+#include <hiredis/hiredis.h> 
+
+using namespace std;
+
+struct PlayerRank {
+    string playerId;
+    int rawScore;        // 原始游戏得分
+    double finalScore;   // 存储在 Redis ZSet 中的综合得分（得分 + 时间因子）
+    int rank;            // 当前排名（从 1 开始）
+};
+
+class GameLeaderboard {
+private:
+    redisContext* redisConn;
+    string redisKey;
+    
+    // 设定未来极大时间戳常量
+    const double T_MAX = 2147483647.0;
+
+    void freeReply(redisReply* reply) {
+        if (reply != nullptr) {
+            freeReplyObject(reply);
+        }
+    }
+
+public:
+    GameLeaderboard(const string& host, int port, const string& key) : redisKey(key) {
+        struct timeval timeout = { 1, 500000 }; 
+        redisConn = redisConnectWithTimeout(host.c_str(), port, timeout);
+        
+        if (redisConn == nullptr || redisConn->err) {
+            if (redisConn) {
+                cerr << "[致命错误] Redis 连接失败: " << redisConn->errstr << endl;
+                redisFree(redisConn);
+            } else {
+                cerr << "[致命错误] 无法分配 Redis 连接上下文！" << endl;
+            }
+            exit(1);
+        }
+        cout << "[系统日志] 成功连接至 Redis 服务器 -> " << host << ":" << port << endl;
+    }
+
+    ~GameLeaderboard() {
+        if (redisConn != nullptr) {
+            redisFree(redisConn);
+            cout << "[系统日志] 已安全关闭 Redis 连接。" << endl;
+        }
+    }
+
+    double calculateFinalScore(int rawScore) {
+        auto now = chrono::system_clock::now();
+        auto duration = now.time_since_epoch();
+        long long nowSec = chrono::duration_cast<chrono::seconds>(duration).count();
+
+        double timeFactor = (T_MAX - (double)nowSec) / T_MAX;
+        
+        return (double)rawScore + timeFactor;
+    }
+
+
+    bool updatePlayerScore(const string& playerId, int rawScore) {
+        double finalScore = calculateFinalScore(rawScore);
+
+        redisReply* reply = (redisReply*)redisCommand(
+            redisConn, 
+            "ZADD %s %.8f %s", 
+            redisKey.c_str(), 
+            finalScore, 
+            playerId.c_str()
+        );
+
+        if (reply == nullptr) {
+            cerr << "[执行失败] Redis ZADD 命令执行异常，连接可能已断开。" << endl;
+            return false;
+        }
+        if (reply->type == REDIS_REPLY_INTEGER || reply->type == REDIS_REPLY_STATUS) {
+            cout << "[上报成功] 玩家: " << left << setw(15) << playerId 
+                 << " | 实际积分: " << setw(6) << rawScore 
+                 << " | 存入Redis综合分: " << fixed << setprecision(8) << finalScore << endl;
+            freeReply(reply);
+            return true;
+        } else {
+            cerr << "[上报失败] Redis 返回错误: " << reply->str << endl;
+            freeReply(reply);
+            return false;
+        }
+    }
+
+    vector<PlayerRank> getTopN(int n) {
+        vector<PlayerRank> leaderboard;
+        redisReply* reply = (redisReply*)redisCommand(
+            redisConn, 
+            "ZREVRANGE %s 0 %d WITHSCORES", 
+            redisKey.c_str(), 
+            n - 1
+        );
+
+        if (reply == nullptr || reply->type != REDIS_REPLY_ARRAY) {
+            cerr << "[拉取失败] 无法获取排行榜数据！" << endl;
+            freeReply(reply);
+            return leaderboard;
+        }
+
+        for (size_t i = 0; i < reply->elements; i += 2) {
+            PlayerRank pr;
+            pr.rank = (i / 2) + 1; 
+            pr.playerId = reply->element[i]->str;
+            
+            pr.finalScore = stod(reply->element[i + 1]->str);
+            pr.rawScore = (int)pr.finalScore; 
+
+            leaderboard.push_back(pr);
+        }
+
+        freeReply(reply);
+        return leaderboard;
+    }
+
+    void clearLeaderboard() {
+        redisReply* reply = (redisReply*)redisCommand(redisConn, "DEL %s", redisKey.c_str());
+        freeReply(reply);
+    }
+};
