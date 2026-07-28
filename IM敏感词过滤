@@ -1,0 +1,78 @@
+#include <iostream>
+#include <string>
+#include <vector>
+#include <unordered_map>
+using namespace std;
+
+struct TrieNode {
+
+    unordered_map<char, TrieNode*> children;
+    
+
+    bool is_end;
+
+    TrieNode() : is_end(false) {}
+};
+
+class SensitiveWordFilter {
+private:
+    TrieNode* root;
+    void deleteNode(TrieNode* node) {
+        if (!node) return;
+        for (auto& pair : node->children) {
+            deleteNode(pair.second);
+        }
+        delete node;
+    }
+
+public:
+    SensitiveWordFilter() {
+        root = new TrieNode();
+    }
+
+    ~SensitiveWordFilter() {
+        deleteNode(root);
+    }
+
+    void addWord(const std::string& word) {
+        TrieNode* node = root;
+        for (char ch : word) {
+            if (node->children.find(ch) == node->children.end()) {
+                node->children[ch] = new TrieNode();
+            }
+            node = node->children[ch];
+        }
+        node->is_end = true;
+    }
+
+    string filter(const string& text, char replace_char = '*') {
+        string result = "";
+        int n = text.length();
+        int i = 0; 
+
+        while (i < n) {
+            TrieNode* node = root;
+            int j = i; 
+            int match_len = 0; 
+
+            // 顺着字典树往下摸索
+            while (j < n && node->children.find(text[j]) != node->children.end()) {
+                node = node->children[text[j]];
+                j++;
+                if (node->is_end) {
+                    match_len = j - i;
+                }
+            }
+
+            if (match_len > 0) {
+                result.append(match_len, replace_char);
+                i += match_len; 
+            } else {
+                result += text[i];
+                i++;
+            }
+        }
+
+        return result;
+    }
+};
