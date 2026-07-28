@@ -62,10 +62,10 @@ public:
 
 
         if (followers.size() >= VIP_FAN_THRESHOLD || isVipUser(authorId)) {
-            cout << "[系统路由] ⚡ 用户 [" << authorId << "] 是大V (粉丝:" << followers.size() 
+            cout << "[系统路由] 用户 [" << authorId << "] 是大V (粉丝:" << followers.size() 
                  << "人) -> 触发【拉模式】！仅存入个人发件箱，扩散耗时：0毫秒！" << endl;
         } else {
-            cout << "[系统路由] 💌 用户 [" << authorId << "] 是普通用户 -> 触发【推模式】！正在同步抄送到 " 
+            cout << "[系统路由] 用户 [" << authorId << "] 是普通用户 -> 触发【推模式】！正在同步抄送到 " 
                  << followers.size() << " 个好友的收件箱..." << endl;
             for (const string& fanId : followers) {
                 string inboxKey = "feed:inbox:" + fanId;
