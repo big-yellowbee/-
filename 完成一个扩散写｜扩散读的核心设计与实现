@@ -1,0 +1,124 @@
+#include <iostream>
+#include <string>
+#include <vector>
+#include <chrono>
+#include <algorithm>
+#include <memory>
+#include <hiredis/hiredis.h>
+
+using namespace std;
+
+// 我们最终展示给用户看的一条消息结构
+struct FeedItem {
+    string feedId;       // 动态的唯一ID
+    string authorId;     // 是谁发的
+    long long timestamp; // 发布的时间戳（精确到毫秒）
+};
+
+class SocialFeedEngine {
+private:
+    redisContext* redisConn;
+    // 设定的分界线：粉丝超过 5000 人，就是大V！
+    const int VIP_FAN_THRESHOLD = 5000; 
+
+    void freeReply(redisReply* reply) {
+        if (reply != nullptr) freeReplyObject(reply);
+    }
+
+public:
+    SocialFeedEngine(const string& host, int port) {
+        struct timeval timeout = { 1, 500000 }; 
+        redisConn = redisConnectWithTimeout(host.c_str(), port, timeout);
+        if (redisConn == nullptr || redisConn->err) {
+            cerr << "[致命错误] 连不上 Redis 数据库！" << endl;
+            exit(1);
+        }
+    }
+
+    ~SocialFeedEngine() {
+        if (redisConn) redisFree(redisConn);
+    }
+
+    bool isVipUser(const string& userId) {
+        redisReply* reply = (redisReply*)redisCommand(
+            redisConn, "SISMEMBER user:vips %s", userId.c_str()
+        );
+        bool isVip = (reply != nullptr && reply->integer == 1);
+        freeReply(reply);
+        return isVip;
+    }
+
+
+    void publishFeed(const string& authorId, const string& feedId, const vector<string>& followers) {
+        // 获取当前毫秒级时间戳
+        auto now = chrono::system_clock::now();
+        long long timestamp = chrono::duration_cast<chrono::milliseconds>(now.time_since_epoch()).count();
+
+        string outboxKey = "feed:outbox:" + authorId;
+        redisReply* reply = (redisReply*)redisCommand(
+            redisConn, "ZADD %s %lld %s", outboxKey.c_str(), timestamp, feedId.c_str()
+        );
+        freeReply(reply);
+
+
+        if (followers.size() >= VIP_FAN_THRESHOLD || isVipUser(authorId)) {
+            cout << "[系统路由] 用户 [" << authorId << "] 是大V (粉丝:" << followers.size() 
+                 << "人) -> 触发【拉模式】！仅存入个人发件箱，扩散耗时：0毫秒！" << endl;
+        } else {
+            cout << "[系统路由] 用户 [" << authorId << "] 是普通用户 -> 触发【推模式】！正在同步抄送到 " 
+                 << followers.size() << " 个好友的收件箱..." << endl;
+            for (const string& fanId : followers) {
+                string inboxKey = "feed:inbox:" + fanId;
+                reply = (redisReply*)redisCommand(
+                    redisConn, "ZADD %s %lld %s", inboxKey.c_str(), timestamp, feedId.c_str()
+                );
+                freeReply(reply);
+            }
+        }
+    }
+
+    vector<FeedItem> pullUserTimeline(const string& userId, const vector<string>& followVipIds, int limit) {
+        vector<FeedItem> mergedTimeline;
+
+        string inboxKey = "feed:inbox:" + userId;
+        redisReply* reply = (redisReply*)redisCommand(
+            redisConn, "ZREVRANGE %s 0 %d WITHSCORES", inboxKey.c_str(), limit - 1
+        );
+        if (reply && reply->type == REDIS_REPLY_ARRAY) {
+            for (size_t i = 0; i < reply->elements; i += 2) {
+                mergedTimeline.push_back({
+                    reply->element[i]->str, 
+                    "普通朋友", 
+                    stoll(reply->element[i+1]->str)
+                });
+            }
+        }
+        freeReply(reply);
+
+        for (const string& vipId : followVipIds) {
+            string vipOutboxKey = "feed:outbox:" + vipId;
+            reply = (redisReply*)redisCommand(
+                redisConn, "ZREVRANGE %s 0 %d WITHSCORES", vipOutboxKey.c_str(), limit - 1
+            );
+            if (reply && reply->type == REDIS_REPLY_ARRAY) {
+                for (size_t i = 0; i < reply->elements; i += 2) {
+                    mergedTimeline.push_back({
+                        reply->element[i]->str,  
+                        vipId,                  
+                        stoll(reply->element[i+1]->str)
+                    });
+                }
+            }
+            freeReply(reply);
+        }
+
+        sort(mergedTimeline.begin(), mergedTimeline.end(), [](const FeedItem& a, const FeedItem& b) {
+            return a.timestamp > b.timestamp; // 时间戳大的排前面
+        });
+
+        if (mergedTimeline.size() > limit) {
+            mergedTimeline.resize(limit);
+        }
+        return mergedTimeline;
+    }
+};
